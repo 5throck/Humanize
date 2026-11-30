@@ -10,9 +10,14 @@
     "test": "bun test.mjs",
     "verify": "bun test.mjs && bun scripts/ref-check.mjs --local && bun build serve.ts --target=bun --outdir dist",
     "ref-check": "bun scripts/ref-check.mjs",
-    "eval": "bun scripts/eval.mjs"
+    "eval": "bun scripts/eval.mjs",
+    "typecheck": "bun check"
   },
   "engines": {
     "bun": ">=1.1"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.5",
+    "typescript": "^7.0.2"
   }
 }
