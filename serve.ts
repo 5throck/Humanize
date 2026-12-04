@@ -189,6 +189,21 @@ function envKeyForHost(host: string): string {
   return ENV_GLOBAL_KEY;
 }
 
+// Cloud-metadata endpoints have no legitimate use as an LLM provider target;
+// a request aimed at one (e.g. via a crafted X-Target-URL or /proxy/<host> path)
+// is SSRF trying to steal the host's cloud credentials, never a real proxy use.
+const METADATA_HOSTS = new Set([
+  "169.254.169.254",
+  "169.254.170.2",
+  "metadata.google.internal",
+  "metadata.azure.com",
+  "[fd00:ec2::254]",
+]);
+
+function isMetadataTarget(hostname: string): boolean {
+  return METADATA_HOSTS.has(hostname.toLowerCase());
+}
+
 /** Forced provider from LLM_PROVIDER (anthropic/gemini), else host detection. */
 function providerForTarget(host: string): Provider {
   if (ENV_PROVIDER === "anthropic" || ENV_PROVIDER === "gemini") return ENV_PROVIDER;
@@ -392,6 +407,10 @@ async function readBody(req: http.IncomingMessage): Promise<Buffer> {
  * header wins; otherwise the .env key for that host is injected.
  */
 async function forwardChat(req: http.IncomingMessage, res: http.ServerResponse, chatUrl: URL, browserAuth?: string): Promise<void> {
+  if (isMetadataTarget(chatUrl.hostname)) {
+    sendError(res, 400, "거부됨: 클라우드 메타데이터 엔드포인트는 LLM 공급자 대상으로 허용되지 않습니다.");
+    return;
+  }
   const host = chatUrl.host;
 
   // Provider: explicit LLM_PROVIDER (anthropic/gemini) wins, else host detection.
