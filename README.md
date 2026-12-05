@@ -57,6 +57,7 @@ LLM_MODEL=gpt-4.1-mini          # ③ 모델
 
 - 기본 Base URL은 각 공급자의 공식 주소이며, `LLM_BASE_URL`로 덮어쓸 수 있습니다 (예: `custom` + `https://api.z.ai/api/coding/paas/v4`, 또는 Z.ai의 Anthropic 프로토콜 엔드포인트 `https://api.z.ai/api/anthropic` + `LLM_PROVIDER=anthropic`).
 - 브라우저는 항상 OpenAI chat/completions 형식만 말하고, Anthropic·Gemini 프로토콜 변환은 서버가 합니다.
+- **프록시 대상 제한 (SSRF 방어)**: 서버는 아무 주소로나 전달하지 않고, 설정창의 공급자 프리셋(OpenAI·Anthropic·Gemini·OpenRouter·Z.ai·BigModel·DashScope·DeepSeek·Moonshot·Groq·Together·Mistral·xAI), `.env`의 `LLM_BASE_URL` 호스트, `LLM_ALLOWED_HOSTS`에 적은 호스트만 호출합니다. 사내 게이트웨이처럼 목록에 없는 주소는 설정창에서 저장해 `LLM_BASE_URL`로 반영하거나 `LLM_ALLOWED_HOSTS=gateway.example.com,llm.corp:8443`(쉼표 구분)으로 허용하세요. `localhost`·`127.0.0.1`·`::1`(Ollama·LM Studio)은 서버가 기본 주소(127.0.0.1)에 바인딩된 동안에만 허용되며, `--host 0.0.0.0`으로 노출한 서버에서는 `LLM_ALLOWED_HOSTS=localhost:11434`처럼 명시해야 합니다. 클라우드 메타데이터 주소(169.254.169.254 등)는 목록에 적어도 항상 거부됩니다.
 - `openai`와 `openai-compatible`의 처리 방식은 같습니다 — `openai`는 OpenAI 공식 주소·키 이름을 고정한 것(`OPENAI_API_KEY` 우선)이고, `openai-compatible`은 임의 호환 엔드포인트용입니다.
 
 ### 편의 프리셋 (공급자별 공식 조합 축약형)

@@ -19,6 +19,9 @@
  *   LLM_API_KEY  -> key for the selected provider (its specific name works too)
  *   LLM_MODEL    -> model id
  *   LLM_BASE_URL -> optional; each preset has the provider's official default
+ *   LLM_ALLOWED_HOSTS -> optional, comma separated host[:port] or URL entries the proxy may
+ *                  call in addition to the UI's provider presets and LLM_BASE_URL
+ *                  (lib/target-allowlist.mjs; loopback only while bound to loopback)
  * Selecting a provider wires the default Base URL + key automatically. When
  * LLM_PROVIDER is unset, keys are matched per request host instead.
  */
@@ -26,6 +29,7 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { loadEngine } from "./lib/engine.mjs";
+import { buildAllowedOrigins, parseHostList, resolveProxyTarget } from "./lib/target-allowlist.mjs";
 
 const ROOT = path.dirname(new URL(import.meta.url).pathname);
 
@@ -189,19 +193,15 @@ function envKeyForHost(host: string): string {
   return ENV_GLOBAL_KEY;
 }
 
-// Cloud-metadata endpoints have no legitimate use as an LLM provider target;
-// a request aimed at one (e.g. via a crafted X-Target-URL or /proxy/<host> path)
-// is SSRF trying to steal the host's cloud credentials, never a real proxy use.
-const METADATA_HOSTS = new Set([
-  "169.254.169.254",
-  "169.254.170.2",
-  "metadata.google.internal",
-  "metadata.azure.com",
-  "[fd00:ec2::254]",
-]);
-
-function isMetadataTarget(hostname: string): boolean {
-  return METADATA_HOSTS.has(hostname.toLowerCase());
+// Proxy target allowlist (SSRF hardening, lib/target-allowlist.mjs): the browser may only
+// have the server call the UI's provider presets, the operator's configured base URLs,
+// hosts listed in LLM_ALLOWED_HOSTS, and loopback while the server is bound to loopback.
+// Re-evaluated per request so a settings-dialog save (.env LLM_BASE_URL) takes effect at once.
+function allowedProxyOrigins(): Map<string, string> {
+  return buildAllowedOrigins({
+    baseUrls: [...Object.values(PROVIDER_PRESETS).map((p) => p.defaultBase), ENV_BASE_URL],
+    extraHosts: parseHostList(firstEnv(ENV, ["LLM_ALLOWED_HOSTS"])),
+  });
 }
 
 /** Forced provider from LLM_PROVIDER (anthropic/gemini), else host detection. */
@@ -406,11 +406,15 @@ async function readBody(req: http.IncomingMessage): Promise<Buffer> {
  * (and the response back to OpenAI shape). Auth: the browser's Authorization
  * header wins; otherwise the .env key for that host is injected.
  */
-async function forwardChat(req: http.IncomingMessage, res: http.ServerResponse, chatUrl: URL, browserAuth?: string): Promise<void> {
-  if (isMetadataTarget(chatUrl.hostname)) {
-    sendError(res, 400, "거부됨: 클라우드 메타데이터 엔드포인트는 LLM 공급자 대상으로 허용되지 않습니다.");
+async function forwardChat(req: http.IncomingMessage, res: http.ServerResponse, requestedUrl: URL, browserAuth?: string): Promise<void> {
+  // Single choke point for /proxy/<host>/... and X-Target-URL. The URL used from here on is
+  // rebuilt from the allowlist's own origin, so the destination host is never the caller's text.
+  const target = resolveProxyTarget(requestedUrl, { allowedOrigins: allowedProxyOrigins(), bindHost: HOST });
+  if (!target.ok) {
+    sendError(res, 403, target.reason);
     return;
   }
+  const chatUrl = target.url;
   const host = chatUrl.host;
 
   // Provider: explicit LLM_PROVIDER (anthropic/gemini) wins, else host detection.
