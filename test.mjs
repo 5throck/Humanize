@@ -707,6 +707,113 @@ check('fidelity: 동일 텍스트 무오판', fr.clean === true);
 fr = FD.check('그는 "A라고 했다. B도 말했다."', 'B도 말했다. 그는 "A라고 했다."');
 check('fidelity: 인용이 그대로 남지 않음 → S2 보고 (upstream 규약)', fr.dropped.quotes.length === 1 && fr.fabricated.quotes.length === 0);
 
+// ── proxy target allowlist (SSRF hardening) ─────────────────────────────────
+console.log('# proxy target allowlist');
+const TA = await import('./lib/target-allowlist.mjs');
+const defaultTable = TA.buildAllowedOrigins();
+const target = (u, { table = defaultTable, bind = '127.0.0.1' } = {}) =>
+  TA.resolveProxyTarget(new URL(u), { allowedOrigins: table, bindHost: bind });
+
+{
+  const r = target('https://API.OpenAI.com/v1/chat/completions?x=1');
+  check('allowlist: built-in provider allowed, host rebuilt from the allowlist',
+    r.ok && r.url.href === 'https://api.openai.com/v1/chat/completions?x=1', JSON.stringify(r));
+  const r2 = target('http://api.openai.com:8080/v1');
+  check('allowlist: caller scheme/port ignored for an allowlisted origin',
+    r2.ok && r2.url.href === 'https://api.openai.com/v1', JSON.stringify(r2));
+}
+for (const u of [
+  'https://api.openai.com.evil.example/v1',
+  'https://evil.example/api.openai.com',
+  'https://notapi.openai.com/v1',
+  'https://example.com/',
+]) {
+  check(`allowlist: refuses ${u}`, target(u).ok === false);
+}
+check('allowlist: refuses credentials in the URL',
+  target('https://user:pw@api.openai.com/v1').ok === false);
+check('allowlist: user@host trick resolves to the real (unlisted) host and is refused',
+  target('https://api.openai.com@evil.example/').ok === false);
+for (const u of ['ftp://api.openai.com/', 'file:///etc/passwd']) {
+  check(`allowlist: refuses scheme of ${u}`, target(u).ok === false);
+}
+{
+  const meta = TA.buildAllowedOrigins({ extraHosts: ['169.254.169.254', 'metadata.google.internal'], baseUrls: ['http://169.254.169.254/x'] });
+  check('allowlist: metadata hosts refused even when listed',
+    target('http://169.254.169.254/latest/meta-data', { table: meta }).ok === false
+      && target('http://metadata.google.internal/', { table: meta }).ok === false
+      && target('http://[fd00:ec2::254]/', { table: meta }).ok === false);
+}
+{
+  const t = TA.buildAllowedOrigins({ baseUrls: ['https://llm.corp.example:8443/v1', '', null] });
+  const r = target('https://llm.corp.example/v1/chat/completions', { table: t });
+  check('allowlist: operator base URL allowed, its configured origin (port) is used',
+    r.ok && r.url.href === 'https://llm.corp.example:8443/v1/chat/completions', JSON.stringify(r));
+}
+{
+  const t = TA.buildAllowedOrigins({ extraHosts: TA.parseHostList(' gateway.internal.example , localhost:11434,, ') });
+  const g = target('https://gateway.internal.example/v1', { table: t });
+  const l = target('http://localhost:11434/v1', { table: t, bind: '0.0.0.0' });
+  check('allowlist: LLM_ALLOWED_HOSTS entry allowed',
+    g.ok && g.url.href === 'https://gateway.internal.example/v1', JSON.stringify(g));
+  check('allowlist: explicit loopback entry works even on a 0.0.0.0 server (operator opt-in)',
+    l.ok && l.url.href === 'http://localhost:11434/v1', JSON.stringify(l));
+}
+{
+  const a = target('http://localhost:11434/v1');
+  const b = target('http://127.0.0.1:1234/v1/chat');
+  const c = target('http://[::1]:8080/v1');
+  check('allowlist: loopback targets allowed while bound to loopback (Ollama / LM Studio)',
+    a.ok && a.url.href === 'http://localhost:11434/v1'
+      && b.ok && b.url.href === 'http://127.0.0.1:1234/v1/chat'
+      && c.ok && c.url.hostname === '[::1]' && c.url.port === '8080',
+    JSON.stringify([a, b, c]));
+  check('allowlist: loopback targets refused when the server is exposed (0.0.0.0 / LAN)',
+    target('http://localhost:11434/v1', { bind: '0.0.0.0' }).ok === false
+      && target('http://127.0.0.1:1234/v1', { bind: '192.168.0.5' }).ok === false);
+}
+check('allowlist: isLoopbackBind', ['127.0.0.1', 'localhost', '::1', '[::1]'].every(TA.isLoopbackBind)
+  && ['0.0.0.0', '', '192.168.1.5', '::'].every((h) => !TA.isLoopbackBind(h)));
+{
+  // Drift guard: every provider preset the browser UI ships must stay reachable.
+  const appJs = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  const block = appJs.slice(appJs.indexOf('var PROVIDER_HINTS'), appJs.indexOf('function providerHint'));
+  const urls = [...block.matchAll(/url:\s*'([^']+)'/g)].map((m) => m[1]);
+  const refused = urls.filter((u) => !target(u).ok);
+  check(`allowlist: all ${urls.length} app.js PROVIDER_HINTS presets are allowed`,
+    urls.length >= 10 && refused.length === 0, `refused: ${refused.join(', ')}`);
+}
+
+// End-to-end against the real server (offline: refusals happen before any outbound call).
+{
+  const port = 38000 + Math.floor(Math.random() * 1000);
+  const proc = Bun.spawn([process.execPath, 'serve.ts', '--port', String(port)], {
+    cwd: new URL('.', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'),
+    stdout: 'ignore',
+    stderr: 'ignore',
+  });
+  try {
+    let up = false;
+    for (let i = 0; i < 40 && !up; i++) {
+      try { up = (await fetch(`http://127.0.0.1:${port}/env-config`)).ok; } catch { await Bun.sleep(150); }
+    }
+    check('allowlist e2e: server started', up);
+    const post = (targetUrl) => fetch(`http://127.0.0.1:${port}/llm/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Target-URL': targetUrl },
+      body: '{}',
+    });
+    const evil = await post('https://evil.example/v1');
+    const meta = await post('http://169.254.169.254/latest/meta-data');
+    const local = await post('http://127.0.0.1:1/v1'); // allowed by the guard, connection refused
+    check('allowlist e2e: unlisted host -> 403', evil.status === 403, `status ${evil.status}`);
+    check('allowlist e2e: metadata host -> 403', meta.status === 403, `status ${meta.status}`);
+    check('allowlist e2e: loopback target passes the guard (not 403)', local.status !== 403, `status ${local.status}`);
+  } finally {
+    proc.kill();
+  }
+}
+
 // ---------------------------------------------------------------------------
 
 console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILURE(S)`);
