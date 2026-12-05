@@ -40,7 +40,7 @@ const ROOT = path.dirname(new URL(import.meta.url).pathname);
 const argv = process.argv.slice(2);
 function argValue(flag: string): string | null {
   const i = argv.indexOf(flag);
-  return i >= 0 && i + 1 < argv.length ? argv[i + 1] : null;
+  return i >= 0 ? argv[i + 1] ?? null : null;
 }
 const PORT_RAW = argValue("--port") ?? argValue("-p") ?? process.env.PORT ?? argv.find((a) => /^\d+$/.test(a)) ?? "8765";
 const PORT = Number(PORT_RAW);
@@ -125,10 +125,12 @@ function upsertEnvFile(updates: Record<string, string>): void {
   const lines = fs.existsSync(ENV_FILE) ? fs.readFileSync(ENV_FILE, "utf-8").split(/\r?\n/) : [];
   const pending: Record<string, string> = { ...updates };
   for (let i = 0; i < lines.length; i++) {
-    const m = lines[i].match(/^(\s*(?:export\s+)?)([A-Za-z_][A-Za-z0-9_]*)(\s*=\s*)(.*)$/);
-    if (!m || !(m[2] in pending)) continue;
-    lines[i] = m[1] + m[2] + m[3] + pending[m[2]];
-    delete pending[m[2]];
+    const m = lines[i]?.match(/^(\s*(?:export\s+)?)([A-Za-z_][A-Za-z0-9_]*)(\s*=\s*)(.*)$/);
+    if (!m) continue;
+    const [, prefix, key, separator] = m;
+    if (prefix === undefined || key === undefined || separator === undefined || !Object.hasOwn(pending, key)) continue;
+    lines[i] = prefix + key + separator + pending[key];
+    delete pending[key];
   }
   for (const key of Object.keys(pending)) {
     if (lines.length && lines[lines.length - 1] !== "") lines.push("");
@@ -562,7 +564,9 @@ const GENRES = ["auto", "column", "report", "blog", "formal"];
 interface ApiBody {
   text?: unknown;
   genre?: unknown;
+  mode?: unknown;
   original?: unknown;
+  polished?: unknown;
   rewritten?: unknown;
   target?: unknown;
   max?: unknown;
@@ -665,7 +669,7 @@ async function apiPost(req: http.IncomingMessage, res: http.ServerResponse, path
         // Mirror upstream's combined chunk input files: each body chunk
         // carries its own [어휘 점검] hint block (computed per chunk).
         const genre = typeof body.genre === "string" ? body.genre : undefined;
-        const chunks = plan.chunks.map((c) => ({
+        const chunks = plan.chunks.map((c: { passthrough: boolean; text: string }) => ({
           ...c,
           hint: c.passthrough ? null : Lexicon.hintBlockFor(c.text, genre),
         }));
@@ -730,7 +734,7 @@ const server = http.createServer(async (req, res) => {
       res.end();
       return;
     }
-    const pathName = (req.url ?? "/").split("?")[0];
+    const pathName = (req.url ?? "/").split("?")[0] ?? "/";
 
     if (req.method === "GET" && pathName === "/env-config") {
       // The key value itself never leaves the server.
