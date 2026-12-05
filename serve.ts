@@ -525,7 +525,8 @@ async function proxyPost(req: http.IncomingMessage, res: http.ServerResponse, ta
  * /chat/completions to the target base itself.
  */
 async function llmPost(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
-  const base = String(req.headers["x-target-url"] ?? "").trim().replace(/\/+$/, "");
+  let base = String(req.headers["x-target-url"] ?? "").trim();
+  while (base.endsWith("/")) base = base.slice(0, -1);
   if (!base) {
     sendError(res, 400, "X-Target-URL 헤더에 공급자 Base URL이 필요합니다 (예: https://api.z.ai/api/coding/paas/v4)");
     return;
@@ -722,7 +723,8 @@ async function apiPost(req: http.IncomingMessage, res: http.ServerResponse, path
   } catch (e) {
     // ChunkingError and validation failures are caller errors → 400.
     const status = e instanceof ApiError ? e.status : 400;
-    sendError(res, status, String((e as Error)?.message ?? e));
+    const known = e instanceof ApiError || (e as Error)?.name === "ChunkingError";
+    sendError(res, status, known ? String((e as Error).message) : "요청을 처리할 수 없습니다. 입력을 확인하세요.");
   }
 }
 
