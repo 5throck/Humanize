@@ -101,12 +101,13 @@
       <p class="settings-desc">
         OpenAI 호환 엔드포인트(<code>/chat/completions</code>)를 사용합니다.
         OpenAI, OpenRouter, 로컬(Ollama·LM Studio 등) 모두 연결할 수 있습니다.
-        저장하면 설정이 이 브라우저와 로컬 서버의 <code>.env</code> 파일 양쪽에 반영됩니다.
+        저장하면 Base URL과 모델은 이 브라우저에, API 키는 로컬 서버의 <code>.env</code> 파일에 반영됩니다.
+        API 키는 브라우저 저장소에 남지 않고 이 탭 세션의 메모리에서만 쓰입니다.
         입력한 API 키가 이 로컬 서버와 LLM 공급자 밖으로 전송되는 일은 없습니다.
       </p>
       <p class="settings-origin">
         저장 위치: <code id="cfgOrigin"></code><br />
-        같은 주소로 열 때만 설정이 유지됩니다. <code>file://</code>로 연 탭과 <code>http://localhost</code> 탭의 저장소는 서로 다릅니다.
+        같은 주소로 열 때만 Base URL·모델 설정이 유지됩니다. <code>file://</code>로 연 탭과 <code>http://localhost</code> 탭의 저장소는 서로 다릅니다.
       </p>
       <p class="settings-saved" id="cfgSavedInfo"></p>
       <label>
@@ -151,7 +152,7 @@
         <option value="deepseek-chat">DeepSeek Chat</option>
         <option value="deepseek-reasoner">DeepSeek Reasoner</option>
       </datalist>
-      <p class="settings-warn">⚠ 공용 컴퓨터에서는 API 키를 저장하지 마세요.</p>
+      <p class="settings-warn">⚠ API 키는 브라우저 저장소에 저장되지 않습니다 — 저장 시 로컬 서버의 .env로 전달되므로, 공용 컴퓨터에서는 .env 저장도 피하세요.</p>
       <div class="settings-actions">
         <button type="button" id="cfgDiagnose" class="ghost-btn">키 진단</button>
         <button type="button" id="cfgTest" class="ghost-btn">연결 테스트</button>
@@ -177,6 +178,7 @@
   <script src="engine/lexicon-data.js"></script>
   <script src="engine/lexicon.js"></script>
   <script src="engine/fidelity.js"></script>
+  <script src="engine/llm-config.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

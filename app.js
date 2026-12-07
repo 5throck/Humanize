@@ -38,9 +38,14 @@
   };
 
   // ---------------------------------------------------------------------------
-  // LLM config (localStorage) — MUST be defined before `state` below:
-  // loadLlmConfig() runs at boot, and referencing an unassigned var here
-  // silently yields {} defaults (the "baseUrl: undefined" bug).
+  // LLM config — MUST be defined before `state` below: loadLlmConfig() runs at
+  // boot, and referencing an unassigned var here silently yields {} defaults
+  // (the "baseUrl: undefined" bug).
+  //
+  // Persistence policy lives in engine/llm-config.js: Base URL and model go to
+  // localStorage, the API key stays in page memory for the session only and is
+  // mirrored to the local server's .env on save. Older records are scrubbed on
+  // load.
   // ---------------------------------------------------------------------------
 
   var LLM_DEFAULTS = {
@@ -48,23 +53,15 @@
     apiKey: '',
     model: 'gpt-4.1-mini'
   };
-  var LLM_STORE_KEY = 'humanize-llm-config';
-
-  // Heal records saved with a literal "undefined"/"null" string (older bug).
-  function cleanStr(v, fallback) {
-    return (typeof v === 'string' && v && v !== 'undefined' && v !== 'null') ? v : fallback;
-  }
+  var LlmStore = window.HumanizeLlmConfig;
+  var cleanStr = LlmStore.cleanStr;
 
   function loadLlmConfig() {
-    var stored = {};
-    try {
-      var raw = localStorage.getItem(LLM_STORE_KEY);
-      if (raw) stored = JSON.parse(raw) || {};
-    } catch (e) { /* corrupt record or blocked storage — fall back to defaults */ }
+    var loaded = LlmStore.load(localStorage, LLM_DEFAULTS);
     return {
-      baseUrl: normalizeBaseUrl(cleanStr(stored.baseUrl, LLM_DEFAULTS.baseUrl)),
-      apiKey: cleanStr(stored.apiKey, LLM_DEFAULTS.apiKey),
-      model: cleanStr(stored.model, LLM_DEFAULTS.model)
+      baseUrl: normalizeBaseUrl(loaded.config.baseUrl),
+      apiKey: loaded.config.apiKey, // always '' — memory only
+      model: loaded.config.model
     };
   }
 
@@ -78,9 +75,8 @@
   }
 
   function saveLlmConfig() {
-    try {
-      localStorage.setItem(LLM_STORE_KEY, JSON.stringify(state.llm));
-    } catch (e) { /* private mode etc. — config just won't persist */ }
+    // Base URL and model only — the key is never written to durable storage.
+    LlmStore.save(localStorage, state.llm);
   }
 
   // ---------------------------------------------------------------------------
@@ -247,7 +243,7 @@
     if (state.mode !== 'llm') { el.hidden = true; return; }
     el.hidden = false;
     if (state.llm.apiKey) {
-      el.textContent = '● 키 저장됨 · ' + (state.llm.model || '모델 미지정');
+      el.textContent = '● 세션 키 사용 중 · ' + (state.llm.model || '모델 미지정');
       el.className = 'llm-status ok';
     } else if (envKeyConfigured()) {
       el.textContent = '● 키 설정됨 (.env) · ' + (state.llm.model || '모델 미지정');
@@ -269,11 +265,11 @@
     }
     if (els.cfgSavedInfo) {
       if (state.llm.apiKey) {
-        els.cfgSavedInfo.textContent = '현재 저장된 키: ••••' + state.llm.apiKey.slice(-4) + ' · 모델: ' + (state.llm.model || '(미지정)');
+        els.cfgSavedInfo.textContent = '이 세션 키: ••••' + state.llm.apiKey.slice(-4) + ' (브라우저에 저장되지 않음) · 모델: ' + (state.llm.model || '(미지정)');
       } else if (envKeyConfigured()) {
         els.cfgSavedInfo.textContent = '키: .env 파일에서 서버가 주입합니다 (브라우저에 저장되지 않음) · 모델: ' + (state.llm.model || '(미지정)');
       } else {
-        els.cfgSavedInfo.textContent = '현재 저장된 키가 없습니다.';
+        els.cfgSavedInfo.textContent = '현재 키가 없습니다 — 입력하면 이 세션에서만 쓰이고, 저장 시 로컬 서버 .env로 전달됩니다.';
       }
     }
     els.settingsDialog.showModal();
@@ -423,8 +419,7 @@
     }
     // With no browser-side key, leave Authorization unset — serve.ts injects
     // the .env key server-side (the key value never reaches the browser).
-    var headers = Object.assign({ 'Content-Type': 'application/json' }, chat.headers);
-    if (cfg.apiKey) headers['Authorization'] = 'Bearer ' + cfg.apiKey;
+    var headers = Object.assign({ 'Content-Type': 'application/json' }, chat.headers, LlmStore.authHeaders(cfg.apiKey));
     var resp;
     try {
       resp = await fetch(chat.url, {
@@ -729,7 +724,7 @@
       out.textContent = '키를 먼저 입력하거나 .env에 LLM_API_KEY(또는 공급자별 키)를 설정하세요.';
       return;
     }
-    var keyLabel = apiKey ? '브라우저 저장 키' : '.env 키(호스트별 주입)';
+    var keyLabel = apiKey ? '입력한 세션 키' : '.env 키(호스트별 주입)';
     out.textContent = '진단 중… (' + keyLabel + '로 ' + DIAGNOSE_CANDIDATES.length + '개 엔드포인트 순서대로 확인, 최대 수십 초)';
     var lines = [];
     var accepted = null, acceptRank = 99;
@@ -741,7 +736,7 @@
       };
       try {
         var probeHeaders = Object.assign({ 'Content-Type': 'application/json' }, chatRequest(c.baseUrl).headers); // X-Target-URL for official URLs
-        if (apiKey) probeHeaders['Authorization'] = 'Bearer ' + apiKey; // else serve.ts injects the .env key per host
+        if (apiKey) Object.assign(probeHeaders, LlmStore.authHeaders(apiKey)); // else serve.ts injects the .env key per host
         var resp = await fetch(location.origin + '/llm/chat/completions', {
           method: 'POST',
           headers: probeHeaders,
@@ -795,8 +790,7 @@
     var targetChatUrl = chat.targetChatUrl;
     els.cfgTestResult.textContent = '확인 중…';
     try {
-      var testHeaders = Object.assign({ 'Content-Type': 'application/json' }, chat.headers);
-      if (apiKey) testHeaders['Authorization'] = 'Bearer ' + apiKey; // else serve.ts injects .env key
+      var testHeaders = Object.assign({ 'Content-Type': 'application/json' }, chat.headers, LlmStore.authHeaders(apiKey)); // else serve.ts injects .env key
       var resp = await fetch(chat.url, {
         method: 'POST',
         headers: testHeaders,
@@ -849,9 +843,11 @@
     state.llm.model = cleanStr(els.cfgModel.value.trim(), LLM_DEFAULTS.model);
     saveLlmConfig();
     updateLlmStatus();
-    // Mirror the save into the server's .env so it survives restarts and is
-    // shared by every browser that opens this app. Best-effort — plain static
-    // servers have no /env-save. An empty key field keeps the existing .env key.
+    // The .env mirror is the durable store for the key (it survives restarts
+    // and serves every browser that opens this app); localStorage only keeps
+    // the Base URL and model. Best-effort — plain static servers have no
+    // /env-save, and then the key lives for this session only. An empty key
+    // field keeps the existing .env key.
     var payload = { baseUrl: state.llm.baseUrl, model: state.llm.model };
     if (state.llm.apiKey) payload.apiKey = state.llm.apiKey;
     fetch('/env-save', {
