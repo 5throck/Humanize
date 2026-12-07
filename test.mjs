@@ -815,6 +815,131 @@ check('allowlist: isLoopbackBind', ['127.0.0.1', 'localhost', '::1', '[::1]'].ev
 }
 
 // ---------------------------------------------------------------------------
+console.log('# llm config storage (design 2026-12-05 §5.5 Amendment 1)');
+{
+  const lcSandbox = { window: {} };
+  new Function('window', readFileSync(new URL('./engine/llm-config.js', import.meta.url), 'utf8'))(lcSandbox.window);
+  const LC = lcSandbox.window.HumanizeLlmConfig;
+  const KEY = 'sk-test-credential-value';
+
+  const fakeStorage = (initial = {}) => {
+    const map = new Map(Object.entries(initial));
+    return {
+      getItem: (k) => (map.has(k) ? map.get(k) : null),
+      setItem: (k, v) => { map.set(k, String(v)); },
+      dump: () => [...map.values()].join('\n'),
+      record: () => JSON.parse(map.get(LC.STORAGE_KEY)),
+    };
+  };
+
+  // (a) save() must keep the key out of the durable record.
+  const s1 = fakeStorage();
+  LC.save(s1, { baseUrl: 'https://api.openai.com/v1', apiKey: KEY, model: 'gpt-4.1-mini' });
+  const rec1 = s1.record();
+  check('llm-config: save() writes no apiKey field', !('apiKey' in rec1), JSON.stringify(rec1));
+  check('llm-config: saved record keeps baseUrl + model',
+    rec1.baseUrl === 'https://api.openai.com/v1' && rec1.model === 'gpt-4.1-mini', JSON.stringify(rec1));
+  check('llm-config: no key material anywhere in storage', !s1.dump().includes(KEY));
+
+  // (b) a record written by an older build is scrubbed on load, not ignored.
+  const s2 = fakeStorage({
+    [LC.STORAGE_KEY]: JSON.stringify({ baseUrl: 'https://api.z.ai/api/paas/v4', apiKey: KEY, model: 'glm-5.3-flash' }),
+  });
+  const loaded = LC.load(s2, { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4.1-mini' });
+  const rec2 = s2.record();
+  check('llm-config: load() reports the scrub', loaded.scrubbed === true);
+  check('llm-config: load() returns no key', loaded.config.apiKey === '');
+  check('llm-config: legacy record rewritten without the key',
+    !('apiKey' in rec2) && !s2.dump().includes(KEY), JSON.stringify(rec2));
+  check('llm-config: scrub keeps baseUrl + model',
+    rec2.baseUrl === 'https://api.z.ai/api/paas/v4' && rec2.model === 'glm-5.3-flash', JSON.stringify(rec2));
+
+  // A corrupt record must not throw and must fall back to defaults.
+  const s3 = fakeStorage({ [LC.STORAGE_KEY]: '{not json' });
+  const loaded3 = LC.load(s3, { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4.1-mini' });
+  check('llm-config: corrupt record falls back to defaults',
+    loaded3.scrubbed === false
+      && loaded3.config.baseUrl === 'https://api.openai.com/v1'
+      && loaded3.config.model === 'gpt-4.1-mini');
+
+  // (c) keyless browser requests carry no Authorization header, so serve.ts
+  // injects the .env key — the e2e check below proves the server side.
+  check('llm-config: no browser key -> no Authorization header',
+    Object.keys(LC.authHeaders('')).length === 0);
+  check('llm-config: session key -> Bearer header',
+    LC.authHeaders(KEY).Authorization === 'Bearer ' + KEY);
+
+  // Drift guard: app.js must persist through the policy module, never write
+  // the llm state (which carries the key) to localStorage directly.
+  const appSrc = readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+  check('llm-config: app.js saves through HumanizeLlmConfig',
+    appSrc.includes('LlmStore.save(localStorage, state.llm)'));
+  check('llm-config: app.js has no direct localStorage write of llm state',
+    !/localStorage\.setItem\([^)]*state\.llm/.test(appSrc));
+}
+
+// (c) end-to-end: a browser request with NO key reaches the provider with the
+// server's .env key injected. A throwaway copy of serve.ts runs against a
+// throwaway .env so the check is deterministic and never touches the repo's
+// own configuration or a real provider (the target is a local stub).
+{
+  const { cpSync, mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const repoRoot = fileURLToPath(new URL('.', import.meta.url));
+  const tmp = mkdtempSync(join(tmpdir(), 'humanize-serve-'));
+  const stubKey = 'sk-server-injected-test-key';
+  let proc = null;
+  let fake = null;
+  try {
+    for (const p of ['serve.ts', 'lib', 'engine']) cpSync(join(repoRoot, p), join(tmp, p), { recursive: true });
+    writeFileSync(join(tmp, '.env'), `LLM_PROVIDER=openai\nLLM_API_KEY=${stubKey}\nLLM_MODEL=gpt-4.1-mini\n`);
+
+    const seen = [];
+    fake = Bun.serve({
+      port: 0,
+      fetch: async (req) => {
+        seen.push({ auth: req.headers.get('authorization'), path: new URL(req.url).pathname });
+        await req.text();
+        return Response.json({ choices: [{ message: { role: 'assistant', content: 'pong' } }] });
+      },
+    });
+
+    const port = 40000 + Math.floor(Math.random() * 1000);
+    proc = Bun.spawn([process.execPath, 'serve.ts', '--port', String(port)], {
+      cwd: tmp,
+      stdout: 'ignore',
+      stderr: 'ignore',
+    });
+    let up = false;
+    for (let i = 0; i < 40 && !up; i++) {
+      try { up = (await fetch(`http://127.0.0.1:${port}/env-config`)).ok; } catch { await Bun.sleep(150); }
+    }
+    check('server-key e2e: serve.ts started', up);
+
+    const cfg = await (await fetch(`http://127.0.0.1:${port}/env-config`)).json();
+    check('server-key e2e: throwaway .env is loaded', cfg.keyConfigured === true, JSON.stringify(cfg));
+
+    const resp = await fetch(`http://127.0.0.1:${port}/llm/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Target-URL': `http://127.0.0.1:${fake.port}/v1` },
+      body: JSON.stringify({ model: 'gpt-4.1-mini', messages: [{ role: 'user', content: 'ping' }] }),
+    });
+    const body = await resp.json().catch(() => ({}));
+    check('server-key e2e: keyless request answers normally',
+      resp.ok && body.choices?.[0]?.message?.content === 'pong', `status ${resp.status}`);
+    check('server-key e2e: provider called the injected .env key',
+      seen.length === 1 && seen[0].auth === 'Bearer ' + stubKey && seen[0].path === '/v1/chat/completions',
+      JSON.stringify(seen));
+  } finally {
+    if (proc) proc.kill();
+    if (fake) fake.stop(true);
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+// ---------------------------------------------------------------------------
 
 console.log(failures === 0 ? '\nALL PASS' : `\n${failures} FAILURE(S)`);
 process.exit(failures === 0 ? 0 : 1);

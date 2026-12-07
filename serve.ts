@@ -28,10 +28,14 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { loadEngine } from "./lib/engine.mjs";
 import { buildAllowedOrigins, parseHostList, resolveProxyTarget } from "./lib/target-allowlist.mjs";
 
-const ROOT = path.dirname(new URL(import.meta.url).pathname);
+// fileURLToPath, not URL.pathname: on Windows the pathname is "/C:/…" and
+// path.join() then yields an unopenable "\C:\…" (the .env store and static
+// files silently failed to load there).
+const ROOT = path.dirname(fileURLToPath(import.meta.url));
 
 // Port/host resolution — CLI args > environment > defaults:
 //   bun serve.ts --port 3000 | -p 3000 | 3000        (positional also works)

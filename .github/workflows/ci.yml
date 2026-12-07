@@ -45,6 +45,7 @@ jobs:
           bun build engine/chunking.js --outfile "$RUNNER_TEMP/chunking.js"
           bun build engine/lexicon.js --outfile "$RUNNER_TEMP/lexicon.js"
           bun build engine/fidelity.js --outfile "$RUNNER_TEMP/fidelity.js"
+          bun build engine/llm-config.js --outfile "$RUNNER_TEMP/llm-config.js"
           bun build mcp-server.mjs --target=bun --outfile "$RUNNER_TEMP/mcp-server.js"
 
       # serve.ts must type-strip/build cleanly (bun runs it without a build
