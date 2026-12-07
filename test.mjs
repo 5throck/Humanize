@@ -918,6 +918,9 @@ console.log('# llm config storage (design 2026-12-05 §5.5 Amendment 1)');
     }
     check('server-key e2e: serve.ts started', up);
 
+    const cfg = await (await fetch(`http://127.0.0.1:${port}/env-config`)).json();
+    check('server-key e2e: throwaway .env is loaded', cfg.keyConfigured === true, JSON.stringify(cfg));
+
     const resp = await fetch(`http://127.0.0.1:${port}/llm/chat/completions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Target-URL': `http://127.0.0.1:${fake.port}/v1` },
