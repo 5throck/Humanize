@@ -707,7 +707,7 @@
     { label: '빅모델 일반 (중국)', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-5.3-flash' },
     { label: '빅모델 코딩 플랜 (중국)', baseUrl: 'https://open.bigmodel.cn/api/coding/paas/v4', model: 'glm-5.3-flash' },
     { label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4.1-mini' },
-    { label: 'Anthropic', baseUrl: 'https://api.anthropic.com', model: 'claude-haiku-4-5' },
+    { label: 'Anthropic', baseUrl: 'https://api.anthropic.com', model: 'claude-sonnet-5-6' },
     { label: 'Google Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-2.5-flash' },
     { label: 'DeepSeek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat' }
   ];
